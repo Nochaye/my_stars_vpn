@@ -16,11 +16,13 @@ export interface UpstreamConfig {
 }
 
 export interface CachedSubscription {
-  /** 拉取到的原始 Clash/Mihomo YAML 配置文本 */
+  /** 拉取到的净化后 Clash/Mihomo YAML 配置文本 */
   yaml: string;
   /** 对应的上游配置版本号 */
   version: number;
-  /** 粗略统计的节点数量 */
+  /** 净化策略版本号：策略升级后自动穿透旧 KV 缓存立即生效 */
+  sanitizeVersion?: number;
+  /** 精准统计的真实可用节点数量（已剔除官网/流量等假节点） */
   proxyCount: number;
   /** 拉取时间 (ISO 字符串) */
   fetchedAt: string;

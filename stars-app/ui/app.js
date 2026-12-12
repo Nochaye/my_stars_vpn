@@ -212,6 +212,13 @@ async function refreshNodes() {
   if (!state.activated) return;
   try {
     const snap = await invoke('get_nodes');
+    if (snap?.nodes?.some((n) => n.delay && n.delay > 0)) {
+      snap.nodes.sort((a, b) => {
+        const da = a.delay && a.delay > 0 ? a.delay : Number.POSITIVE_INFINITY;
+        const db = b.delay && b.delay > 0 ? b.delay : Number.POSITIVE_INFINITY;
+        return da - db;
+      });
+    }
     state.nodesData = snap;
     renderNodeBar();
     renderNodeList();
@@ -424,10 +431,23 @@ document.getElementById('testDelayBtn').addEventListener('click', async () => {
     state.nodesData.nodes.forEach((n) => {
       n.delay = delays[n.name] || null;
     });
+    // 测速完成后自动按延迟升序排序：最快的绿色节点置顶，超时/不可用的排到末尾
+    state.nodesData.nodes.sort((a, b) => {
+      const da = a.delay && a.delay > 0 ? a.delay : Number.POSITIVE_INFINITY;
+      const db = b.delay && b.delay > 0 ? b.delay : Number.POSITIVE_INFINITY;
+      return da - db;
+    });
     renderNodeBar();
     renderNodeList();
     applyConnectionVisual();
-    showToast('整组节点测速完成');
+    const listEl = document.getElementById('nodeList');
+    if (listEl) listEl.scrollTop = 0;
+    const fastest = state.nodesData.nodes.find((n) => n.delay && n.delay > 0);
+    if (fastest) {
+      showToast(`测速排序完成 · 最快：${fastest.name} (${fastest.delay} ms)`);
+    } else {
+      showToast('测速完成，暂未检测到可用延迟');
+    }
   } catch (err) {
     showToast(String(err));
   } finally {

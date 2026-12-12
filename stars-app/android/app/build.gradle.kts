@@ -37,6 +37,13 @@ android {
         buildConfig = true
     }
 
+    // 启用传统原生库压缩打包，把约 30MB 的 libgojni.so 压缩进 APK，体积直接砍半！
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

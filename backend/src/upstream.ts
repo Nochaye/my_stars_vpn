@@ -14,6 +14,8 @@ import {
   setCachedSubscription,
 } from './storage';
 
+const CURRENT_SANITIZE_VERSION = 2;
+
 const ALLOWED_TOP_KEYS = new Set([
   'proxies',
   'proxy-groups',
@@ -26,6 +28,25 @@ const ALLOWED_TOP_KEYS = new Set([
 ]);
 
 const SENSITIVE_QUERY_KEYS = ['token', 'key', 'auth', 'secret', 'password', 'pwd', 'pass', 'sub'];
+
+/**
+ * 识别机场塞在节点列表里的“信息提示假节点”（如 剩余流量 / 套餐到期 / 永久官网 / 防失联地址 / 群组广告等），
+ * 在服务端下发前直接剔除，既让节点列表干净，又彻底隐藏真实机场官网网址与套餐余量！
+ */
+const INFO_NODE_PATTERNS: RegExp[] = [
+  /剩余流量|套餐到期|到期时间|到期|过期|距离下次重置|下次重置|流量重置|已用流量|流量说明|流量/i,
+  /永久官网|直连官网|最新官网|官网地址|官方网址|官网|网址|发布页|防失联|失联|备用地址|最新地址|域名/i,
+  /电报群|电报频道|tg群|telegram|t\.me\/|群组|客服|公告|通知|故障|维护|教程|说明|续费|购买|优惠|邀请返利|更新订阅/i,
+  /https?:\/\//i,
+  // 匹配节点名中夹带的网址域名（如 example.com / sub.xyz / abc.top 等，避开正常 0.5x / v2.0 倍率数字）
+  /(?:^|[\s:：(\[【\-_])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|xyz|cc|me|top|io|vip|pro|club|pw|icu|site|co|info|app|dev|one|ink|fun|live|shop|store|link|online|click|work|tech|cn|hk|tw|jp|uk|us)(?:$|[\s/)\]】\-_])/i,
+];
+
+export function isInfoPseudoNode(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  return INFO_NODE_PATTERNS.some((re) => re.test(trimmed));
+}
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
@@ -166,16 +187,33 @@ async function sanitizeAndInlineYaml(
     throw new Error('上游配置中未解析出任何可用节点（proxies 为空），请检查订阅链接或 User-Agent');
   }
 
-  // 3. 把 proxy-groups 里引用 proxy-providers 的 `use:` 替换展开进 `proxies:`，并删除 `use`
+  // 2.5 过滤隐藏机场“信息提示假节点”（剩余流量 / 套餐到期 / 永久官网 / 网址等）
+  const removedPseudoNames = new Set<string>();
+  const realProxies = proxies.filter((p) => {
+    const name = String(p.name ?? '').trim();
+    if (isInfoPseudoNode(name)) {
+      removedPseudoNames.add(name);
+      return false;
+    }
+    return true;
+  });
+  // 安全兜底：万一极端订阅全部命中，保留原列表不至于报错断服
+  const finalProxies = realProxies.length > 0 ? realProxies : proxies;
+  if (realProxies.length === 0) {
+    removedPseudoNames.clear();
+  }
+
+  // 3. 把 proxy-groups 里引用 proxy-providers 的 `use:` 替换展开进 `proxies:`，删除 `use`，并同步移除假节点引用
   const sanitizedGroups: unknown[] = [];
   if (Array.isArray(parsed['proxy-groups'])) {
     for (const group of parsed['proxy-groups']) {
       if (!isRecord(group)) continue;
       const cloned: Record<string, unknown> = { ...group };
+      let currentProxies: string[] = Array.isArray(cloned.proxies)
+        ? cloned.proxies.filter((x): x is string => typeof x === 'string')
+        : [];
+
       if (Array.isArray(cloned.use)) {
-        const currentProxies: string[] = Array.isArray(cloned.proxies)
-          ? cloned.proxies.filter((x): x is string => typeof x === 'string')
-          : [];
         const existingSet = new Set(currentProxies);
         for (const providerRef of cloned.use) {
           if (typeof providerRef !== 'string') continue;
@@ -188,6 +226,15 @@ async function sanitizeAndInlineYaml(
           }
         }
         delete cloned.use;
+      }
+
+      // 剔除已隐藏的机场假节点，避免 mihomo 校验时报找不到节点引用；若某组全为假节点则用 DIRECT 兜底
+      if (removedPseudoNames.size > 0 && currentProxies.length > 0) {
+        const filtered = currentProxies.filter((n) => !removedPseudoNames.has(n.trim()));
+        currentProxies = filtered.length > 0 ? filtered : ['DIRECT'];
+      }
+
+      if (Array.isArray(cloned.proxies) || currentProxies.length > 0) {
         cloned.proxies = currentProxies;
       }
       sanitizedGroups.push(cloned);
@@ -242,7 +289,7 @@ async function sanitizeAndInlineYaml(
     safeDoc[key] = val;
   }
 
-  safeDoc.proxies = proxies;
+  safeDoc.proxies = finalProxies;
   if (sanitizedGroups.length > 0) {
     safeDoc['proxy-groups'] = sanitizedGroups;
   }
@@ -256,7 +303,7 @@ async function sanitizeAndInlineYaml(
   const outYaml = stringifyYaml(safeDoc, { lineWidth: 0 });
   return {
     yaml: outYaml,
-    proxyCount: proxies.length,
+    proxyCount: finalProxies.length,
   };
 }
 
@@ -281,13 +328,14 @@ export async function fetchFromUpstream(config: UpstreamConfig): Promise<CachedS
   return {
     yaml,
     version: config.version,
+    sanitizeVersion: CURRENT_SANITIZE_VERSION,
     proxyCount,
     fetchedAt: new Date().toISOString(),
   };
 }
 
 /**
- * 获取当前有效的订阅配置（优先命中 5 分钟 KV 缓存；若版本变了或强制刷新则重新拉取）
+ * 获取当前有效的订阅配置（优先命中 5 分钟 KV 缓存；若版本/净化策略变了或强制刷新则重新拉取）
  */
 export async function getSubscriptionYaml(
   kv: KVNamespace,
@@ -300,7 +348,11 @@ export async function getSubscriptionYaml(
 
   if (!forceRefresh) {
     const cached = await getCachedSubscription(kv);
-    if (cached && cached.version === config.version) {
+    if (
+      cached &&
+      cached.version === config.version &&
+      cached.sanitizeVersion === CURRENT_SANITIZE_VERSION
+    ) {
       return { config, sub: cached, fromCache: true };
     }
   }
