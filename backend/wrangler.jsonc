@@ -1,0 +1,18 @@
+{
+  // Worker 在 Cloudflare 上的项目名称
+  "name": "my-stars-sync",
+  // 入口文件
+  "main": "src/index.ts",
+  // Cloudflare 运行时兼容日期
+  "compatibility_date": "2025-03-01",
+
+  // KV 命名空间绑定：代码里通过 c.env.STARS_KV 来读写云端数据
+  // 本地开发 (wrangler dev) 会自动在 .wrangler/ 里模拟一份本地 KV，无需先上线
+  // 正式部署前，我们会把这里的 id 替换成你在 Cloudflare 创建的真实 KV ID
+  "kv_namespaces": [
+    {
+      "binding": "STARS_KV",
+      "id": "abf81597234d4e48aa99fd70a5096225"
+    }
+  ]
+}
